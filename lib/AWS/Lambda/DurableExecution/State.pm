@@ -25,6 +25,7 @@ sub new {
         suspended             => 0,
         execution_completed   => 0,
         replaying             => 0,
+        fatal_error           => undef,
     }, $class;
     return $self;
 }
@@ -129,11 +130,23 @@ sub flush {
     }
 
     $self->{pending_updates} = [];
-    my $out = $self->{client}->checkpoint(
-        durable_execution_arn => $self->{durable_execution_arn},
-        checkpoint_token      => $self->{checkpoint_token},
-        updates               => $updates,
-    );
+    my $out;
+    {
+        local $@;
+        my $ok = eval {
+            $out = $self->{client}->checkpoint(
+                durable_execution_arn => $self->{durable_execution_arn},
+                checkpoint_token      => $self->{checkpoint_token},
+                updates               => $updates,
+            );
+            1;
+        };
+        if (!$ok) {
+            # The checkpoints are lost. The invocation must not continue even if user code catches the error.
+            $self->{fatal_error} //= $@;
+            die $@;
+        }
+    }
 
     # A checkpoint response can omit the token.
     # 1. The batch has the terminal update of the execution. The execution is already finished.
@@ -192,10 +205,14 @@ sub _is_terminal {
 }
 sub is_token_revoked { $_[0]->{token_revoked} }
 
+# The error that halts the invocation, e.g. a failure of checkpointing.
+sub fatal_error { $_[0]->{fatal_error} }
+
 # Once an operation decided to suspend, any operation must not run anymore.
 # It protects the execution from user code that catches the suspension.
 sub ensure_not_suspended {
     my $self = shift;
+    die $self->{fatal_error} if defined $self->{fatal_error};
     if ($self->{suspended}) {
         AWS::Lambda::DurableExecution::Suspend->throw(message => 'the execution is already suspended');
     }

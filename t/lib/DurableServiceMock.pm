@@ -93,6 +93,11 @@ sub checkpoint {
             retryable => 1,
         );
     }
+    # validate the updates like the service does.
+    for my $u (@{ $args{updates} }) {
+        die "Payload must be a string" if ref $u->{Payload};
+        die "Name is too long" if defined $u->{Name} && length $u->{Name} > 256;
+    }
     my @changed;
     for my $u (@{ $args{updates} }) {
         my $op = $self->_apply($u);
@@ -110,6 +115,12 @@ sub checkpoint {
 sub get_execution_state {
     my ($self, %args) = @_;
     push @{ $self->{calls} }, { method => 'get_execution_state', marker => $args{marker} };
+    if (($args{checkpoint_token} // '') ne $self->{token}) {
+        AWS::Lambda::DurableExecution::Error::GetExecutionState->throw(
+            message   => 'Invalid checkpoint token: ' . ($args{checkpoint_token} // ''),
+            retryable => 1,
+        );
+    }
     my $start = $args{marker};
     my @ops = map { dclone($self->{operations}{$_}) } @{ $self->{order} };
     my $size = $self->{page_size} // scalar @ops;

@@ -81,7 +81,9 @@ sub checkpoint {
         CheckpointToken => $token,
         Updates         => $args{updates} // [],
     };
-    $body->{ClientToken} = $args{client_token} if defined $args{client_token};
+    # The idempotency token. It is reused across the retries of the same request,
+    # so that the service can identify the checkpoint that it has already accepted.
+    $body->{ClientToken} = $args{client_token} // _generate_client_token();
     return $self->_request(
         error_class => 'AWS::Lambda::DurableExecution::Error::Checkpoint',
         method      => 'POST',
@@ -150,6 +152,14 @@ sub send_callback_heartbeat {
         method      => 'POST',
         path        => "/$API_VERSION/durable-execution-callbacks/" . _uri_escape($callback_id) . "/heartbeat",
     );
+}
+
+# a random UUID (version 4)
+sub _generate_client_token {
+    my @b = map { int rand 256 } 1..16;
+    $b[6] = ($b[6] & 0x0f) | 0x40;
+    $b[8] = ($b[8] & 0x3f) | 0x80;
+    return sprintf '%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x', @b;
 }
 
 sub _request {

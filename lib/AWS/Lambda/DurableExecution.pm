@@ -68,6 +68,11 @@ sub run {
         );
         my $result = $func->($input, $ctx);
 
+        # The handler may catch the errors of checkpointing. The invocation fails anyway.
+        if (defined(my $fatal = $state->fatal_error)) {
+            die $fatal;
+        }
+
         # The handler may catch the suspension. The execution is suspended anyway.
         return _pending() if $state->is_suspended;
 
@@ -75,7 +80,7 @@ sub run {
         $state->flush;
 
         my $serialized = $JSON->encode($result);
-        if (length(Encode::encode_utf8($serialized)) > $RESPONSE_SIZE_LIMIT) {
+        if (_response_size({ Status => 'SUCCEEDED', Result => $serialized }) > $RESPONSE_SIZE_LIMIT) {
             # The result is too large for the response. Checkpoint it instead.
             $state->checkpoint({
                 Id      => $state->execution_operation_id,
@@ -88,6 +93,8 @@ sub run {
         return { Status => 'SUCCEEDED', Result => $serialized };
     }, sub {
         my $error = shift;
+        # The handler may catch and wrap the errors of checkpointing.
+        $error = $state->fatal_error if defined $state->fatal_error;
         return _pending() if $state->is_suspended || $state->is_token_revoked;
         if (blessed $error && $error->isa('AWS::Lambda::DurableExecution::Suspend')) {
             return _pending();
@@ -101,14 +108,13 @@ sub run {
         print STDERR "$error";
         print STDERR "\n" unless "$error" =~ /\n\z/;
         my $out = _failed($error);
-        my $serialized = $JSON->encode($out);
-        if (length(Encode::encode_utf8($serialized)) > $RESPONSE_SIZE_LIMIT) {
+        if (_response_size($out) > $RESPONSE_SIZE_LIMIT) {
             return _catch(sub {
                 $state->checkpoint({
                     Id     => $state->execution_operation_id,
                     Type   => 'EXECUTION',
                     Action => 'FAIL',
-                    Error  => $out->{Error},
+                    Error  => _bound_error_object($out->{Error}),
                 });
                 return { Status => 'FAILED' };
             }, sub {
@@ -147,6 +153,46 @@ sub _catch {
         $error = $@;
     }
     return $ok ? $result : $catch->($error);
+}
+
+# The size of the response that the bootstrap sends to the runtime API.
+my $RESPONSE_JSON = JSON::XS->new->utf8;
+sub _response_size {
+    my $response = shift;
+    return length $RESPONSE_JSON->encode($response);
+}
+
+# The service limits the size of the error fields in a checkpoint.
+our $ERROR_FIELD_SIZE_LIMIT = 64 * 1024;
+
+sub _bound_error_object {
+    my $error = shift;
+    my %bounded = %$error;
+    for my $key (qw(ErrorMessage ErrorData)) {
+        $bounded{$key} = _truncate($bounded{$key}, $ERROR_FIELD_SIZE_LIMIT) if defined $bounded{$key};
+    }
+    if (ref $bounded{StackTrace} eq 'ARRAY') {
+        my @trace;
+        my $size = 0;
+        for my $line (@{ $bounded{StackTrace} }) {
+            $size += length(Encode::encode_utf8($line // ''));
+            last if $size > $ERROR_FIELD_SIZE_LIMIT;
+            push @trace, $line;
+        }
+        $bounded{StackTrace} = \@trace;
+    }
+    return \%bounded;
+}
+
+sub _truncate {
+    my ($str, $limit) = @_;
+    my $suffix = '...(truncated)';
+    my $bytes = Encode::encode_utf8($str);
+    return $str if length $bytes <= $limit;
+    $bytes = substr $bytes, 0, $limit - length $suffix;
+    # drop the incomplete character at the end.
+    my $s = Encode::decode('UTF-8', $bytes, Encode::FB_QUIET);
+    return $s . $suffix;
 }
 
 sub _pending {

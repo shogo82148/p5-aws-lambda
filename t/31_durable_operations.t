@@ -182,6 +182,73 @@ subtest 'invoke' => sub {
     is_deeply decode_json($out->{Result}), { got => { y => 2 } };
 };
 
+subtest 'wait_for_callback with json serdes' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    my $id;
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $r = $ctx->wait_for_callback(sub { $id = shift }, { serdes => AWS::Lambda::DurableExecution::Serdes->json });
+        return { got => $r };
+    }, client => $mock);
+    is $mock->invoke($handler)->{Status}, 'PENDING';
+    $mock->complete_callback($id, result => '{"ok":true}');
+    my $out = $mock->invoke($handler);
+    is $out->{Status}, 'SUCCEEDED';
+    is_deeply decode_json($out->{Result}), { got => { ok => JSON::XS::true } };
+    my ($child) = $mock->find_operations(SubType => 'WaitForCallback');
+    is $child->{ContextDetails}{Result}, '{"ok":true}', 'the child context checkpoints a string';
+
+    $out = $mock->invoke($handler);
+    is_deeply decode_json($out->{Result}), { got => { ok => JSON::XS::true } }, 'replay';
+};
+
+subtest 'wait_for_callback with a long name' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    my $name = 'a' x 250;
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        return $ctx->wait_for_callback($name, sub {});
+    }, client => $mock);
+    is $mock->invoke($handler)->{Status}, 'PENDING';
+    my ($cb) = $mock->find_operations(Type => 'CALLBACK');
+    is length $cb->{Name}, 256;
+    like $cb->{Name}, qr/^a+ create callback id$/;
+    my ($step) = $mock->find_operations(Type => 'STEP');
+    is length $step->{Name}, 256;
+    like $step->{Name}, qr/^a+ submitter$/;
+};
+
+subtest 'callback timeouts can be zero' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $cb = $ctx->create_callback({ timeout => 0, heartbeat_timeout => 0 });
+        return $cb->result;
+    }, client => $mock);
+    is $mock->invoke($handler)->{Status}, 'PENDING';
+    my ($cb) = $mock->find_operations(Type => 'CALLBACK');
+    is_deeply $cb->{_callback_options}, { TimeoutSeconds => 0, HeartbeatTimeoutSeconds => 0 };
+};
+
+subtest 'cancelled invoke' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        return $ctx->invoke('other', {});
+    }, client => $mock);
+    is $mock->invoke($handler)->{Status}, 'PENDING';
+    my ($inv) = $mock->find_operations(Type => 'CHAINED_INVOKE');
+    $mock->complete_invoke($inv->{Id}, status => 'CANCELLED');
+    my $out;
+    capture_stderr { $out = $mock->invoke($handler) };
+    is $out->{Status}, 'FAILED';
+    is $out->{Error}{ErrorType}, 'AWS::Lambda::DurableExecution::Error::Invoke';
+};
+
 subtest 'invoke failure' => sub {
     my $mock = DurableServiceMock->new;
     $mock->start({});
@@ -344,6 +411,39 @@ subtest 'retryable checkpoint error' => sub {
         AWS::Lambda::DurableExecution::Error::Checkpoint->throw(message => 'bad request', retryable => 0);
     };
     my $out = $mock->invoke($handler);
+    is $out->{Status}, 'FAILED';
+    is $out->{Error}{ErrorMessage}, 'bad request';
+};
+
+subtest 'the workflow catches a checkpoint error' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $r = eval { $ctx->step(sub { 1 }) };
+        return $r // 'fallback';
+    }, client => $mock);
+    no warnings 'redefine';
+    local *DurableServiceMock::checkpoint = sub {
+        AWS::Lambda::DurableExecution::Error::Checkpoint->throw(message => 'throttled', retryable => 1);
+    };
+    eval { $mock->invoke($handler) };
+    isa_ok $@, 'AWS::Lambda::DurableExecution::Error::Checkpoint', 'Lambda retries the invocation';
+
+    local *DurableServiceMock::checkpoint = sub {
+        AWS::Lambda::DurableExecution::Error::Checkpoint->throw(message => 'bad request', retryable => 0);
+    };
+    my $out = $mock->invoke($handler);
+    is $out->{Status}, 'FAILED';
+    is $out->{Error}{ErrorMessage}, 'bad request';
+
+    # the workflow wraps the error
+    my $wrapped = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        eval { $ctx->step(sub { 1 }) };
+        die "wrapped: $@";
+    }, client => $mock);
+    $out = $mock->invoke($wrapped);
     is $out->{Status}, 'FAILED';
     is $out->{Error}{ErrorMessage}, 'bad request';
 };

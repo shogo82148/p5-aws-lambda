@@ -149,4 +149,42 @@ subtest 'large batch result replays children' => sub {
     is decode_json($top->{ContextDetails}{Result})->{successCount}, 3, 'summary';
 };
 
+subtest 'large parallel result replays the same branches' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    local $AWS::Lambda::DurableExecution::Context::CHECKPOINT_SIZE_LIMIT = 100;
+    my %calls;
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $batch = $ctx->parallel([
+            sub {
+                my $child = shift;
+                $child->wait(10);
+                return $child->step(sub { $calls{a}++; 'a' x 200 });
+            },
+            sub {
+                my $child = shift;
+                return $child->step(sub { $calls{b}++; 'b' x 200 });
+            },
+        ], { completion_config => { min_successful => 1 } });
+        $ctx->wait(1);
+        return [ map { substr $_ // '', 0, 1 } map { $_->{result} } $batch->all ];
+    }, client => $mock);
+
+    my $out = $mock->invoke($handler);
+    is $out->{Status}, 'PENDING';
+    my ($top) = $mock->find_operations(SubType => 'Parallel');
+    is $top->{Status}, 'SUCCEEDED';
+    ok $top->{ContextDetails}{ReplayChildren};
+
+    # the wait of the first branch completes before the replay.
+    $mock->advance;
+    $out = $mock->invoke($handler);
+    is $out->{Status}, 'SUCCEEDED';
+    is_deeply decode_json($out->{Result}), ['', 'b'], 'the replay returns the same result';
+    is_deeply \%calls, { b => 1 }, 'the abandoned branch does not run';
+    my @steps = $mock->find_operations(Type => 'STEP');
+    is scalar @steps, 1, 'the abandoned branch does not checkpoint';
+};
+
 done_testing;

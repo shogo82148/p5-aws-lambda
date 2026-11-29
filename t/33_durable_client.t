@@ -87,7 +87,17 @@ subtest 'checkpoint' => sub {
     is $echo->{uri}, '/2025-12-01/durable-executions/arn%3Aaws%3Alambda%3Aus-east-1%3A123456789012%3Afunction%3Atest%3A%24LATEST%2Fdurable-execution%2Fname%2Fid/checkpoint';
     like $echo->{authorization}, qr{^AWS4-HMAC-SHA256 Credential=AKID/\d{8}/us-east-1/lambda/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, Signature=[0-9a-f]{64}$};
     is $echo->{token}, 'SESSION';
+    my $client_token = delete $echo->{body}{ClientToken};
+    like $client_token, qr/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, 'ClientToken is generated';
     is_deeply $echo->{body}, { CheckpointToken => 'tok', Updates => [{ Id => 'x', Type => 'STEP', Action => 'START' }] };
+
+    $out = $client->checkpoint(
+        durable_execution_arn => $arn,
+        checkpoint_token      => 'tok',
+        client_token          => 'my-token',
+        updates               => [],
+    );
+    is $out->{echo}{body}{ClientToken}, 'my-token', 'the caller can supply ClientToken';
 };
 
 subtest 'get_execution_state' => sub {

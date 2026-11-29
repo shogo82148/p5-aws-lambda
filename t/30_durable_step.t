@@ -5,6 +5,7 @@ use utf8;
 use Test::More;
 use Test::Deep;
 use JSON::XS qw(decode_json);
+use Encode ();
 use FindBin;
 use lib "$FindBin::Bin/lib";
 use DurableServiceMock;
@@ -274,6 +275,36 @@ subtest 'large result' => sub {
     is $out->{Result}, '';
     is $mock->{completed}{Status}, 'SUCCEEDED';
     is decode_json($mock->{completed}{Result}), 'x' x 200;
+};
+
+subtest 'large result after JSON escaping' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    local $AWS::Lambda::DurableExecution::RESPONSE_SIZE_LIMIT = 300;
+    my $handler = durable_execution(sub {
+        return '\\' x 100; # 202 bytes in the result, 400+ bytes in the response
+    }, client => $mock);
+    my $out = $mock->invoke($handler);
+    is $out->{Status}, 'SUCCEEDED';
+    is $out->{Result}, '';
+    is decode_json($mock->{completed}{Result}), '\\' x 100;
+};
+
+subtest 'large error' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    local $AWS::Lambda::DurableExecution::RESPONSE_SIZE_LIMIT = 1000;
+    local $AWS::Lambda::DurableExecution::ERROR_FIELD_SIZE_LIMIT = 100;
+    my $handler = durable_execution(sub {
+        die 'あ' x 1000;
+    }, client => $mock);
+    my $out;
+    capture_stderr { $out = $mock->invoke($handler) };
+    is $out->{Status}, 'FAILED';
+    is $mock->{completed}{Status}, 'FAILED';
+    my $error = $mock->{completed}{Error};
+    ok length(Encode::encode_utf8($error->{ErrorMessage})) <= 100, 'the error message is truncated';
+    like $error->{ErrorMessage}, qr/^あ+\.\.\.\(truncated\)$/;
 };
 
 subtest 'is_replaying' => sub {

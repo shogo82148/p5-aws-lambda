@@ -74,7 +74,11 @@ sub from_hash {
 sub summary {
     my $self = shift;
     my $json = JSON::XS->new->canonical;
+    # The status of each branch. The replay of the batch follows them.
+    my @statuses;
+    $statuses[ $_->{index} ] = $_->{status} for @{ $self->{all} };
     return $json->encode({
+        statuses         => \@statuses,
         type             => 'BatchResult',
         completionReason => $self->{completion_reason},
         totalCount       => $self->total_count,

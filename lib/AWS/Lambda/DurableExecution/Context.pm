@@ -160,7 +160,8 @@ sub _semantics {
 }
 
 sub _seconds {
-    my ($op, $duration) = @_;
+    my ($op, $duration, $min) = @_;
+    $min //= 1;
     croak "$op: duration is required" unless defined $duration;
     my $seconds;
     if (ref $duration eq 'HASH') {
@@ -174,9 +175,9 @@ sub _seconds {
         croak "$op: invalid duration: $duration";
     }
     $seconds = ceil($seconds);
-    if ($seconds < 1) {
+    if ($seconds < $min) {
         AWS::Lambda::DurableExecution::Error::Validation->throw(
-            message => "$op: duration must be at least 1 second",
+            message => "$op: duration must be at least $min second" . ($min == 1 ? '' : 's'),
         );
     }
     return $seconds;
@@ -332,9 +333,10 @@ sub create_callback {
     my $op = $self->_get_checked($ident);
     if (!$op) {
         my %options;
-        $options{TimeoutSeconds} = _seconds('create_callback', $config->{timeout}) + 0
+        # zero disables the timeout.
+        $options{TimeoutSeconds} = _seconds('create_callback', $config->{timeout}, 0) + 0
             if defined $config->{timeout};
-        $options{HeartbeatTimeoutSeconds} = _seconds('create_callback', $config->{heartbeat_timeout}) + 0
+        $options{HeartbeatTimeoutSeconds} = _seconds('create_callback', $config->{heartbeat_timeout}, 0) + 0
             if defined $config->{heartbeat_timeout};
         $state->checkpoint($self->_update($ident, 'START', CallbackOptions => \%options));
         $op = $state->get_operation($id);
@@ -358,7 +360,6 @@ sub create_callback {
 sub wait_for_callback {
     my $self = shift;
     my ($name, $submitter, $config) = _parse_name_code_config('wait_for_callback', @_);
-    my $prefix = defined $name ? "$name " : '';
     my %callback_config = (
         timeout           => $config->{timeout},
         heartbeat_timeout => $config->{heartbeat_timeout},
@@ -374,14 +375,14 @@ sub wait_for_callback {
         $ok = eval {
             $result = $self->_run_child($name, sub {
                 my $ctx = shift;
-                my $callback = $ctx->create_callback("${prefix}create callback id", \%callback_config);
-                $ctx->step("${prefix}submitter", sub {
+                my $callback = $ctx->create_callback(_derived_name($name, 'create callback id'), \%callback_config);
+                $ctx->step(_derived_name($name, 'submitter'), sub {
                     my $step_context = shift;
                     $submitter->($callback->callback_id, $step_context);
                     return undef;
                 }, \%step_config);
                 return $callback->result;
-            }, { serdes => $SERDES->pass_through }, 'WaitForCallback');
+            }, { serdes => $SERDES->coerce($config->{serdes}, $SERDES->pass_through) }, 'WaitForCallback');
             1;
         };
         $error = $@;
@@ -400,6 +401,18 @@ sub wait_for_callback {
         }
     }
     die $error;
+}
+
+# The service limits the length of operation names.
+my $MAX_NAME_LENGTH = 256;
+
+# "$name $suffix", truncated to the limit of names.
+sub _derived_name {
+    my ($name, $suffix) = @_;
+    return $suffix unless defined $name;
+    my $max = $MAX_NAME_LENGTH - length($suffix) - 1;
+    $name = substr $name, 0, $max if length $name > $max;
+    return "$name $suffix";
 }
 
 #### invoke
@@ -434,7 +447,7 @@ sub invoke {
     if ($status eq 'SUCCEEDED') {
         return _deserialize($result_serdes, $details->{Result});
     }
-    if ($status eq 'FAILED' || $status eq 'TIMED_OUT' || $status eq 'STOPPED') {
+    if ($status eq 'FAILED' || $status eq 'TIMED_OUT' || $status eq 'STOPPED' || $status eq 'CANCELLED') {
         die AWS::Lambda::DurableExecution::Error::Invoke->from_error_object(
             $details->{Error} // { ErrorMessage => "the invocation of $function_name is $status" },
         );
@@ -654,11 +667,26 @@ sub _run_batch {
 
     my $body = sub {
         my $ctx = shift;
+        # The statuses of the branches when the batch completed in the first execution.
+        # The batch follows them in replay, so that it reproduces the same result.
+        my $recorded = _recorded_batch_statuses($state, $ctx->{parent_id});
         my @items;
         my ($succeeded, $failed) = (0, 0);
         my $suspension;
         for my $i (0..$#$branches) {
-            last if _batch_is_complete($completion, $total, $succeeded, $failed);
+            if ($recorded) {
+                my $status = $recorded->[$i];
+                last unless defined $status; # the branch didn't start in the first execution.
+                if ($status eq 'STARTED') {
+                    # The branch didn't complete before the batch completed.
+                    # Skip it so that it doesn't checkpoint after the batch completed.
+                    $ctx->_next_id; # keep the positional ids of the following branches.
+                    push @items, { index => $i, status => 'STARTED' };
+                    next;
+                }
+            } else {
+                last if _batch_is_complete($completion, $total, $succeeded, $failed);
+            }
             my $branch = $branches->[$i];
             my ($ok, $result, $error);
             {
@@ -684,6 +712,12 @@ sub _run_batch {
                 push @items, { index => $i, status => 'FAILED', error => $ERROR->error_object_from($error) };
                 $failed++;
             }
+            if ($recorded && $items[-1]{status} ne $recorded->[$i]) {
+                AWS::Lambda::DurableExecution::Error::NonDeterministic->throw(
+                    message => "Non-deterministic batch result at index $i: "
+                        . "checkpoint='$recorded->[$i]' current='$items[-1]{status}'",
+                );
+            }
         }
 
         my $criteria_met = _batch_is_complete($completion, $total, $succeeded, $failed);
@@ -700,6 +734,18 @@ sub _run_batch {
         serdes            => $batch_serdes,
         summary_generator => sub { $_[0]->summary },
     }, $top_sub_type);
+}
+
+sub _recorded_batch_statuses {
+    my ($state, $id) = @_;
+    return undef unless defined $id;
+    my $op = $state->get_operation($id) or return undef;
+    return undef unless ($op->{Status} // '') eq 'SUCCEEDED';
+    my $details = $op->{ContextDetails} || {};
+    return undef unless $details->{ReplayChildren} && defined $details->{Result};
+    my $summary = eval { JSON::XS->new->decode($details->{Result}) };
+    return undef unless ref $summary eq 'HASH' && ref $summary->{statuses} eq 'ARRAY';
+    return $summary->{statuses};
 }
 
 sub _batch_tolerance_exceeded {
@@ -819,7 +865,7 @@ C<< $callback->result >> suspends the execution until the callback completes.
     $ctx->step('send-email', sub { send_approval_email($callback->callback_id) });
     my $result = $callback->result; # the raw string that the external system sent
 
-The C<timeout> and C<heartbeat_timeout> options are in seconds.
+The C<timeout> and C<heartbeat_timeout> options are in seconds. Zero disables the timeout.
 The result is the raw string by default. Set C<< serdes => AWS::Lambda::DurableExecution::Serdes->json >> to decode JSON.
 
 =head2 wait_for_callback([$name,] $submitter [, \%config])
