@@ -1,6 +1,7 @@
 Revision history for Perl extension aws-lambda
 
 {{$NEXT}}
+    - Support AWS Lambda durable functions: add AWS::Lambda::DurableExecution
 
 0.11.2 2026-11-28T15:33:36Z
     - Update Docker base images in examples and POD #279
