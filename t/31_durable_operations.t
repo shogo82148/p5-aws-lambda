@@ -415,6 +415,28 @@ subtest 'retryable checkpoint error' => sub {
     is $out->{Error}{ErrorMessage}, 'bad request';
 };
 
+subtest 'the workflow catches an error of fetching the new state' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $r = eval { $ctx->step(sub { 1 }) };
+        return $r // 'fallback';
+    }, client => $mock);
+    no warnings 'redefine';
+    my $orig = \&DurableServiceMock::checkpoint;
+    local *DurableServiceMock::checkpoint = sub {
+        my $out = $orig->(@_);
+        $out->{NewExecutionState}{NextMarker} = '0';
+        return $out;
+    };
+    local *DurableServiceMock::get_execution_state = sub {
+        AWS::Lambda::DurableExecution::Error::GetExecutionState->throw(message => 'throttled', retryable => 1);
+    };
+    eval { $mock->invoke($handler) };
+    isa_ok $@, 'AWS::Lambda::DurableExecution::Error::GetExecutionState', 'Lambda retries the invocation';
+};
+
 subtest 'the workflow catches a checkpoint error' => sub {
     my $mock = DurableServiceMock->new;
     $mock->start({});

@@ -130,23 +130,13 @@ sub flush {
     }
 
     $self->{pending_updates} = [];
-    my $out;
-    {
-        local $@;
-        my $ok = eval {
-            $out = $self->{client}->checkpoint(
-                durable_execution_arn => $self->{durable_execution_arn},
-                checkpoint_token      => $self->{checkpoint_token},
-                updates               => $updates,
-            );
-            1;
-        };
-        if (!$ok) {
-            # The checkpoints are lost. The invocation must not continue even if user code catches the error.
-            $self->{fatal_error} //= $@;
-            die $@;
-        }
-    }
+    my $out = $self->_halt_on_error(sub {
+        $self->{client}->checkpoint(
+            durable_execution_arn => $self->{durable_execution_arn},
+            checkpoint_token      => $self->{checkpoint_token},
+            updates               => $updates,
+        );
+    });
 
     # A checkpoint response can omit the token.
     # 1. The batch has the terminal update of the execution. The execution is already finished.
@@ -166,9 +156,28 @@ sub flush {
     }
 
     my $new_state = $out->{NewExecutionState} // {};
-    $self->_merge_operations($new_state->{Operations});
-    $self->_fetch_pages($new_state->{NextMarker}) unless $execution_completed;
+    $self->_halt_on_error(sub {
+        $self->_merge_operations($new_state->{Operations});
+        $self->_fetch_pages($new_state->{NextMarker}) unless $execution_completed;
+    });
     return $out;
+}
+
+# Run the code. If it fails, the state of the execution is broken,
+# so the invocation must not continue even if user code catches the error.
+sub _halt_on_error {
+    my ($self, $code) = @_;
+    my ($ok, $result, $error);
+    {
+        local $@;
+        $ok = eval { $result = $code->(); 1 };
+        $error = $@;
+    }
+    if (!$ok) {
+        $self->{fatal_error} //= $error;
+        die $error;
+    }
+    return $result;
 }
 
 # Suspend the execution. It never returns.

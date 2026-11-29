@@ -720,6 +720,14 @@ sub _run_batch {
             }
         }
 
+        if ($recorded && grep { defined } @{$recorded}[$total .. $#$recorded]) {
+            # The first execution ran more branches than the current batch has.
+            AWS::Lambda::DurableExecution::Error::NonDeterministic->throw(
+                message => sprintf("Non-deterministic batch: the checkpoint has %d branches, but the current batch has %d branches",
+                    scalar(grep { defined } @$recorded), $total),
+            );
+        }
+
         my $criteria_met = _batch_is_complete($completion, $total, $succeeded, $failed);
         if ($suspension && !$criteria_met) {
             $state->suspend($suspension->message);

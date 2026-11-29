@@ -307,6 +307,24 @@ subtest 'large error' => sub {
     like $error->{ErrorMessage}, qr/^あ+\.\.\.\(truncated\)$/;
 };
 
+subtest 'large custom error object' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    local $AWS::Lambda::DurableExecution::RESPONSE_SIZE_LIMIT = 1000;
+    local $AWS::Lambda::DurableExecution::ERROR_FIELD_SIZE_LIMIT = 100;
+    my $handler = durable_execution(sub {
+        die MyHugeError->new;
+    }, client => $mock);
+    my $out;
+    capture_stderr { $out = $mock->invoke($handler) };
+    is $out->{Status}, 'FAILED';
+    my $error = $mock->{completed}{Error};
+    for my $key (qw(ErrorType ErrorMessage ErrorData)) {
+        ok length(Encode::encode_utf8($error->{$key})) <= 100, "$key is truncated";
+    }
+    is_deeply $error->{StackTrace}, [ ('x' x 40) x 2 ], 'StackTrace is truncated';
+};
+
 subtest 'is_replaying' => sub {
     my $mock = DurableServiceMock->new;
     $mock->start({});
@@ -332,3 +350,15 @@ done_testing;
 package MyError;
 use overload '""' => sub { $_[0]->{message} }, fallback => 1;
 sub new { my ($class, $message) = @_; bless { message => $message }, $class }
+
+package MyHugeError;
+use overload '""' => sub { 'huge error' };
+sub new { bless {}, shift }
+sub to_error_object {
+    return {
+        ErrorType    => 'T' x 2000,
+        ErrorMessage => 'M' x 2000,
+        ErrorData    => 'D' x 2000,
+        StackTrace   => [ ('x' x 40) x 100 ],
+    };
+}

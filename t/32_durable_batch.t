@@ -187,4 +187,33 @@ subtest 'large parallel result replays the same branches' => sub {
     is scalar @steps, 1, 'the abandoned branch does not checkpoint';
 };
 
+subtest 'large batch replay with fewer branches' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    local $AWS::Lambda::DurableExecution::Context::CHECKPOINT_SIZE_LIMIT = 100;
+    my $n = 2;
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $batch = $ctx->map([1 .. $n], sub {
+            my ($child, $item) = @_;
+            return $child->step(sub { 'z' x 100 });
+        });
+        $ctx->wait(1);
+        return scalar $batch->get_results;
+    }, client => $mock);
+    is $mock->invoke($handler)->{Status}, 'PENDING';
+
+    $n = 1;
+    $mock->advance;
+    my $out;
+    {
+        local *STDERR;
+        open STDERR, '>', \my $buf;
+        $out = $mock->invoke($handler);
+    }
+    is $out->{Status}, 'FAILED';
+    is $out->{Error}{ErrorType}, 'AWS::Lambda::DurableExecution::Error::NonDeterministic';
+    like $out->{Error}{ErrorMessage}, qr/the checkpoint has 2 branches, but the current batch has 1 branches/;
+};
+
 done_testing;

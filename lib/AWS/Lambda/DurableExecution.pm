@@ -168,14 +168,16 @@ our $ERROR_FIELD_SIZE_LIMIT = 64 * 1024;
 sub _bound_error_object {
     my $error = shift;
     my %bounded = %$error;
-    for my $key (qw(ErrorMessage ErrorData)) {
-        $bounded{$key} = _truncate($bounded{$key}, $ERROR_FIELD_SIZE_LIMIT) if defined $bounded{$key};
+    for my $key (qw(ErrorType ErrorMessage ErrorData)) {
+        $bounded{$key} = _truncate("$bounded{$key}", $ERROR_FIELD_SIZE_LIMIT) if defined $bounded{$key};
     }
-    if (ref $bounded{StackTrace} eq 'ARRAY') {
+    if (defined $bounded{StackTrace} && !ref $bounded{StackTrace}) {
+        $bounded{StackTrace} = [ _truncate($bounded{StackTrace}, $ERROR_FIELD_SIZE_LIMIT) ];
+    } elsif (ref $bounded{StackTrace} eq 'ARRAY') {
         my @trace;
         my $size = 0;
         for my $line (@{ $bounded{StackTrace} }) {
-            $size += length(Encode::encode_utf8($line // ''));
+            $size += length(Encode::encode_utf8("@{[ $line // '' ]}"));
             last if $size > $ERROR_FIELD_SIZE_LIMIT;
             push @trace, $line;
         }
