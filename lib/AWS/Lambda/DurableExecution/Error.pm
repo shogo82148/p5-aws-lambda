@@ -2,6 +2,7 @@ package AWS::Lambda::DurableExecution::Error;
 use 5.026000;
 use utf8;
 use strict;
+use Encode ();
 use warnings;
 use Scalar::Util qw(blessed);
 
@@ -41,6 +42,42 @@ sub to_error_object {
     $obj->{ErrorData} = $self->error_data if defined $self->error_data;
     $obj->{StackTrace} = $self->stack_trace if defined $self->stack_trace;
     return $obj;
+}
+
+# The service limits the size of the error fields in a checkpoint.
+our $FIELD_SIZE_LIMIT = 64 * 1024;
+
+# Truncate the large fields of an ErrorObject. Small errors are unchanged.
+sub bound_error_object {
+    my ($class, $error) = @_;
+    my %bounded = %$error;
+    for my $key (qw(ErrorType ErrorMessage ErrorData)) {
+        $bounded{$key} = _truncate("$bounded{$key}", $FIELD_SIZE_LIMIT) if defined $bounded{$key};
+    }
+    if (defined $bounded{StackTrace} && !ref $bounded{StackTrace}) {
+        $bounded{StackTrace} = [ _truncate($bounded{StackTrace}, $FIELD_SIZE_LIMIT) ];
+    } elsif (ref $bounded{StackTrace} eq 'ARRAY') {
+        my @trace;
+        my $size = 0;
+        for my $line (@{ $bounded{StackTrace} }) {
+            $size += length(Encode::encode_utf8("@{[ $line // '' ]}"));
+            last if $size > $FIELD_SIZE_LIMIT;
+            push @trace, $line;
+        }
+        $bounded{StackTrace} = \@trace;
+    }
+    return \%bounded;
+}
+
+sub _truncate {
+    my ($str, $limit) = @_;
+    my $suffix = '...(truncated)';
+    my $bytes = Encode::encode_utf8($str);
+    return $str if length $bytes <= $limit;
+    $bytes = substr $bytes, 0, $limit - length $suffix;
+    # drop the incomplete character at the end.
+    my $s = Encode::decode('UTF-8', $bytes, Encode::FB_QUIET);
+    return $s . $suffix;
 }
 
 # Build an operation error from an ErrorObject.

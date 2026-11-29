@@ -294,7 +294,7 @@ subtest 'large error' => sub {
     my $mock = DurableServiceMock->new;
     $mock->start({});
     local $AWS::Lambda::DurableExecution::RESPONSE_SIZE_LIMIT = 1000;
-    local $AWS::Lambda::DurableExecution::ERROR_FIELD_SIZE_LIMIT = 100;
+    local $AWS::Lambda::DurableExecution::Error::FIELD_SIZE_LIMIT = 100;
     my $handler = durable_execution(sub {
         die 'あ' x 1000;
     }, client => $mock);
@@ -311,7 +311,7 @@ subtest 'large custom error object' => sub {
     my $mock = DurableServiceMock->new;
     $mock->start({});
     local $AWS::Lambda::DurableExecution::RESPONSE_SIZE_LIMIT = 1000;
-    local $AWS::Lambda::DurableExecution::ERROR_FIELD_SIZE_LIMIT = 100;
+    local $AWS::Lambda::DurableExecution::Error::FIELD_SIZE_LIMIT = 100;
     my $handler = durable_execution(sub {
         die MyHugeError->new;
     }, client => $mock);
@@ -323,6 +323,34 @@ subtest 'large custom error object' => sub {
         ok length(Encode::encode_utf8($error->{$key})) <= 100, "$key is truncated";
     }
     is_deeply $error->{StackTrace}, [ ('x' x 40) x 2 ], 'StackTrace is truncated';
+};
+
+subtest 'large step error' => sub {
+    my $mock = DurableServiceMock->new;
+    $mock->start({});
+    local $AWS::Lambda::DurableExecution::Error::FIELD_SIZE_LIMIT = 100;
+    my @seen;
+    my $handler = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $r = eval {
+            $ctx->step(sub { die 'E' x 1000 . "\n" }, {
+                retry_strategy => sub {
+                    my ($error, $attempt) = @_;
+                    push @seen, length "$error";
+                    return { should_retry => $attempt < 2, delay => 1 };
+                },
+            });
+        };
+        die $@ if ref $@ && $@->isa('AWS::Lambda::DurableExecution::Suspend');
+        return length $@->message;
+    }, client => $mock);
+    my $out = $mock->run($handler);
+    is $out->{Status}, 'SUCCEEDED';
+    ok decode_json($out->{Result}) <= 100, 'the step error is truncated';
+    is_deeply \@seen, [1001, 1001], 'the retry strategy receives the original error';
+    my @errors = map { $_->{Error} } grep { $_->{Error} } map { @{ $_->{updates} // [] } } @{ $mock->calls };
+    is scalar @errors, 2, 'RETRY and FAIL';
+    ok length($_->{ErrorMessage}) <= 100 for @errors;
 };
 
 subtest 'is_replaying' => sub {

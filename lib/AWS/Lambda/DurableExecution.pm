@@ -114,7 +114,7 @@ sub run {
                     Id     => $state->execution_operation_id,
                     Type   => 'EXECUTION',
                     Action => 'FAIL',
-                    Error  => _bound_error_object($out->{Error}),
+                    Error  => AWS::Lambda::DurableExecution::Error->bound_error_object($out->{Error}),
                 });
                 return { Status => 'FAILED' };
             }, sub {
@@ -160,41 +160,6 @@ my $RESPONSE_JSON = JSON::XS->new->utf8;
 sub _response_size {
     my $response = shift;
     return length $RESPONSE_JSON->encode($response);
-}
-
-# The service limits the size of the error fields in a checkpoint.
-our $ERROR_FIELD_SIZE_LIMIT = 64 * 1024;
-
-sub _bound_error_object {
-    my $error = shift;
-    my %bounded = %$error;
-    for my $key (qw(ErrorType ErrorMessage ErrorData)) {
-        $bounded{$key} = _truncate("$bounded{$key}", $ERROR_FIELD_SIZE_LIMIT) if defined $bounded{$key};
-    }
-    if (defined $bounded{StackTrace} && !ref $bounded{StackTrace}) {
-        $bounded{StackTrace} = [ _truncate($bounded{StackTrace}, $ERROR_FIELD_SIZE_LIMIT) ];
-    } elsif (ref $bounded{StackTrace} eq 'ARRAY') {
-        my @trace;
-        my $size = 0;
-        for my $line (@{ $bounded{StackTrace} }) {
-            $size += length(Encode::encode_utf8("@{[ $line // '' ]}"));
-            last if $size > $ERROR_FIELD_SIZE_LIMIT;
-            push @trace, $line;
-        }
-        $bounded{StackTrace} = \@trace;
-    }
-    return \%bounded;
-}
-
-sub _truncate {
-    my ($str, $limit) = @_;
-    my $suffix = '...(truncated)';
-    my $bytes = Encode::encode_utf8($str);
-    return $str if length $bytes <= $limit;
-    $bytes = substr $bytes, 0, $limit - length $suffix;
-    # drop the incomplete character at the end.
-    my $s = Encode::decode('UTF-8', $bytes, Encode::FB_QUIET);
-    return $s . $suffix;
 }
 
 sub _pending {

@@ -255,7 +255,7 @@ sub step {
     }
     if (!$ok) {
         # serialization errors are not retried.
-        my $error_object = $ERROR->error_object_from($error);
+        my $error_object = $ERROR->bound_error_object($ERROR->error_object_from($error));
         $state->checkpoint($self->_update($ident, 'FAIL', Error => $error_object));
         die AWS::Lambda::DurableExecution::Error::Step->from_error_object($error_object);
     }
@@ -268,7 +268,7 @@ sub step {
 sub _step_failed {
     my ($self, $ident, $config, $error, $op) = @_;
     my $state = $self->{state};
-    my $error_object = $ERROR->error_object_from($error);
+    my $error_object = $ERROR->bound_error_object($ERROR->error_object_from($error));
     my $strategy = $config->{retry_strategy} // AWS::Lambda::DurableExecution::Retry::retry_default();
     my $attempts = (($op && $op->{StepDetails}) || {})->{Attempt} // 0;
     my $decision = $strategy->($error, $attempts + 1) // {};
@@ -506,7 +506,7 @@ sub _run_child {
     }
     if (!$ok) {
         die $error if _is_control_error($error);
-        my $error_object = $ERROR->error_object_from($error);
+        my $error_object = $ERROR->bound_error_object($ERROR->error_object_from($error));
         $state->checkpoint($self->_update($ident, 'FAIL', Error => $error_object)) unless $replay_children;
         die AWS::Lambda::DurableExecution::Error::ChildContext->from_error_object($error_object);
     }
@@ -581,7 +581,7 @@ sub wait_for_condition {
     }
     if (!$ok) {
         die $error if _is_control_error($error);
-        my $error_object = $ERROR->error_object_from($error);
+        my $error_object = $ERROR->bound_error_object($ERROR->error_object_from($error));
         $state->checkpoint($self->_update($ident, 'FAIL', Error => $error_object));
         die AWS::Lambda::DurableExecution::Error::WaitForCondition->from_error_object($error_object);
     }
