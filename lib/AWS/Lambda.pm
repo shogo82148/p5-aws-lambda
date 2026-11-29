@@ -328,6 +328,34 @@ You can trace AWS Lambda requests and sends segment data with pre-install module
     1;
 
 
+=head2 DURABLE FUNCTIONS SUPPORT
+
+L<AWS Lambda durable functions|https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html>
+let you build multi-step workflows that checkpoint their progress, suspend while waiting, and run up to one year.
+Wrap your workflow with C<durable_execution> of L<AWS::Lambda::DurableExecution>.
+
+    use utf8;
+    use warnings;
+    use strict;
+    use AWS::Lambda::DurableExecution;
+
+    my $workflow = durable_execution(sub {
+        my ($event, $ctx) = @_;
+        my $order = $ctx->step('create-order', sub { create_order($event) });
+        $ctx->wait('cool-down', { minutes => 5 });
+        my $approval = $ctx->wait_for_callback('approval', sub {
+            my ($callback_id) = @_;
+            send_approval_request($order, $callback_id);
+        });
+        return { order => $order, approval => $approval };
+    });
+    
+    sub handle { $workflow->(@_) }
+
+    1;
+
+See L<AWS::Lambda::DurableExecution> and L<AWS::Lambda::DurableExecution::Context> for more details.
+
 =head1 Paws SUPPORT
 
 If you want to call AWS API from your Lambda function,

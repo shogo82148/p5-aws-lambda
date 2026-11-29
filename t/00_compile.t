@@ -9,6 +9,15 @@ use_ok $_ for qw(
     AWS::Lambda::Bootstrap
     AWS::Lambda::Context
     AWS::Lambda::PSGI
+    AWS::Lambda::DurableExecution
+    AWS::Lambda::DurableExecution::BatchResult
+    AWS::Lambda::DurableExecution::Callback
+    AWS::Lambda::DurableExecution::Client
+    AWS::Lambda::DurableExecution::Context
+    AWS::Lambda::DurableExecution::Error
+    AWS::Lambda::DurableExecution::Retry
+    AWS::Lambda::DurableExecution::Serdes
+    AWS::Lambda::DurableExecution::State
 );
 
 done_testing;
