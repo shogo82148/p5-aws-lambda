@@ -2,6 +2,7 @@ Revision history for Perl extension aws-lambda
 
 {{$NEXT}}
     - bump Mozilla::CA 20261204 #283
+    - bump JSON 4.12 #284
 
 0.11.2 2026-11-28T15:33:36Z
     - Update Docker base images in examples and POD #279
