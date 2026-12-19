@@ -6,7 +6,7 @@ set -uex
 
 PERL_VERSION=$1
 
-NET_SSLEAY_VERSION=1.96
+NET_SSLEAY_VERSION=2.00
 # perl-build pinned to a commit and verified with SHA-256.
 # https://github.com/tokuhirom/Perl-Build
 PERL_BUILD_COMMIT=e56e4e44816cb1f9912bf560cc8b86bff609da68
