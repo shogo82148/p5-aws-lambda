@@ -6,6 +6,7 @@ Revision history for Perl extension aws-lambda
     - bump YAML::Tiny 1.78 #285, #288
     - bump Cpanel::JSON::XS 4.86 #290, #291, #293
     - bump Net::SSLeay 2.00 #292
+    - bump IO::Socket::SSL 2.100 #294
 
 0.11.2 2026-11-28T15:33:36Z
     - Update Docker base images in examples and POD #279
